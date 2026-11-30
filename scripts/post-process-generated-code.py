@@ -11,10 +11,11 @@ Fixes applied:
 3. Fixes ApiResponse.Ok()?.Data to use AsModel() for 7.0.1 compatibility
 4. Fixes Accounts API constructor calls (6 params -> 5 params)
 5. Fixes nullable type constructor calls (adds .Value for bool?, int?, etc.)
-6. ApiClient.cs: response buffering fix so GetUsersAsync() returns same data as
+6. Makes selected optional request flags nullable so an unset flag is omitted, not sent as false
+7. ApiClient.cs: response buffering fix so GetUsersAsync() returns same data as
    GetUsersWithHttpInfoAsync() (buffer response content once, pass to Deserialize
    and ToApiResponse). Patch applied from scripts/patches/ApiClient.cs.
-7. Other compatibility fixes as needed
+8. Other compatibility fixes as needed
 """
 
 import os
@@ -276,6 +277,52 @@ def fix_nullable_bool_overrides(content: str, file_path: str) -> Tuple[str, bool
     return content, content != original
 
 
+# Optional request flags the generator emits as a non-nullable bool, so an unset flag
+# would be sent as false. Each entry: (file basename, [property names]).
+OMITTABLE_REQUEST_FLAGS = [
+    ("CreatePermissionRequest.cs", ["is_organization_role_assignable"]),
+]
+
+
+def fix_omittable_request_flags(content: str, file_path: str) -> Tuple[str, bool]:
+    """
+    Make selected request `bool` properties `bool?` and stop them emitting a default.
+
+    Without this an unset flag is serialized as false, which on a PATCH overwrites the
+    value the caller never meant to touch.
+    """
+    file_name = os.path.basename(file_path)
+    properties = next(
+        (props for fname, props in OMITTABLE_REQUEST_FLAGS if fname == file_name),
+        None,
+    )
+    if not properties:
+        return content, False
+
+    original = content
+    for prop in properties:
+        pascal = "".join(part.capitalize() for part in prop.split("_"))
+        camel = pascal[0].lower() + pascal[1:]
+
+        content = re.sub(
+            rf'(\[DataMember\(Name = "{re.escape(prop)}", EmitDefaultValue = )true(\)\])',
+            r'\1false\2',
+            content,
+        )
+        content = re.sub(
+            rf'(\[DataMember\(Name = "{re.escape(prop)}"[^\]]*\]\s*)public\s+bool\s+({pascal}\s*\{{\s*get;\s*set;\s*\}})',
+            r'\1public bool? \2',
+            content,
+        )
+        content = re.sub(
+            rf'\bbool\s+({camel})\s*=\s*default\(bool\)',
+            r'bool? \1 = default(bool?)',
+            content,
+        )
+
+    return content, content != original
+
+
 def add_openapi_client_utils_alias(content: str, file_path: str) -> Tuple[str, bool]:
     """
     Add OpenAPIClientUtils alias if the file uses OpenAPIClientUtils but doesn't have the alias.
@@ -403,6 +450,11 @@ def process_file(file_path: Path) -> bool:
         if bool_override_fixed:
             modified = True
             log(f"Made selected bool properties nullable in {file_path.name}", "SUCCESS")
+
+        content, flag_fixed = fix_omittable_request_flags(content, str(file_path))
+        if flag_fixed:
+            modified = True
+            log(f"Made selected request flags omittable in {file_path.name}", "SUCCESS")
         
         # Write back if modified
         if modified:

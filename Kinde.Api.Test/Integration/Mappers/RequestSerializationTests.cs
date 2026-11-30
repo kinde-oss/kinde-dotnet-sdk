@@ -170,6 +170,75 @@ namespace Kinde.Api.Test.Integration.Mappers
         }
 
         /// <summary>
+        /// A rename must not carry is_organization_role_assignable, because a false there strips the
+        /// permission from every organization-managed role that holds it.
+        /// </summary>
+        [Fact]
+        public void UpdatePermissionRequest_NameOnly_OmitsOrganizationRoleAssignable()
+        {
+            var request = new CreatePermissionRequest(name: "Renamed permission");
+
+            var json = MapAndSerialize<global::Kinde.Api.Kiota.Management.Api.V1.Permissions.Item.WithPermission_PatchRequestBody>(request);
+
+            AssertNoExplicitNulls(json);
+            Assert.Contains("name", json);
+            Assert.DoesNotContain("is_organization_role_assignable", json);
+        }
+
+        /// <summary>
+        /// Turning the flag off is a legitimate request, so an explicit false still has to reach the wire.
+        /// </summary>
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void UpdatePermissionRequest_ExplicitOrganizationRoleAssignable_SendsThatValue(bool assignable)
+        {
+            var request = new CreatePermissionRequest(
+                name: "Renamed permission", isOrganizationRoleAssignable: assignable);
+
+            var json = MapAndSerialize<global::Kinde.Api.Kiota.Management.Api.V1.Permissions.Item.WithPermission_PatchRequestBody>(request);
+
+            AssertNoExplicitNulls(json);
+
+            using var document = JsonDocument.Parse(json);
+            Assert.True(
+                document.RootElement.TryGetProperty("is_organization_role_assignable", out var flag),
+                "An explicitly set flag must be sent: " + json);
+            Assert.Equal(assignable, flag.GetBoolean());
+        }
+
+        /// <summary>
+        /// The create endpoint shares the same request model, so omission has to stay omission there too.
+        /// </summary>
+        [Fact]
+        public void CreatePermissionRequest_NameOnly_OmitsOrganizationRoleAssignable()
+        {
+            var request = new CreatePermissionRequest(name: "New permission", key: "new:permission");
+
+            var json = MapAndSerialize<global::Kinde.Api.Kiota.Management.Api.V1.Permissions.PermissionsPostRequestBody>(request);
+
+            AssertNoExplicitNulls(json);
+            Assert.Contains("key", json);
+            Assert.DoesNotContain("is_organization_role_assignable", json);
+        }
+
+        /// <summary>
+        /// The synchronous overload serializes the SDK model with Newtonsoft instead of Kiota, so
+        /// omission has to survive that serializer too.
+        /// </summary>
+        [Fact]
+        public void CreatePermissionRequest_LegacySerializer_OmitsUnsetFlagButKeepsExplicitFalse()
+        {
+            Assert.DoesNotContain(
+                "is_organization_role_assignable",
+                new CreatePermissionRequest(name: "Renamed permission").ToJson());
+
+            using var document = JsonDocument.Parse(
+                new CreatePermissionRequest(name: "Renamed permission", isOrganizationRoleAssignable: false).ToJson());
+            Assert.False(document.RootElement.GetProperty("is_organization_role_assignable").GetBoolean());
+        }
+
+        /// <summary>
         /// Maps an SDK request model to its Kiota counterpart and serializes it exactly as the
         /// request pipeline would.
         /// </summary>

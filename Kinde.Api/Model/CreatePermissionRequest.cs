@@ -38,7 +38,7 @@ namespace Kinde.Api.Model
         /// <param name="description">The permission&#39;s description..</param>
         /// <param name="key">The permission identifier to use in code..</param>
         /// <param name="isOrganizationRoleAssignable">Whether organizations can put this permission into roles of their own (organization-managed roles, Scale plan). Turning this off removes the permission from every organization-managed role that holds it..</param>
-        public CreatePermissionRequest(string name = default(string), string description = default(string), string key = default(string), bool isOrganizationRoleAssignable = default(bool))
+        public CreatePermissionRequest(string name = default(string), string description = default(string), string key = default(string), bool? isOrganizationRoleAssignable = default(bool?))
         {
             this.Name = name;
             this.Description = description;
@@ -71,8 +71,8 @@ namespace Kinde.Api.Model
         /// Whether organizations can put this permission into roles of their own (organization-managed roles, Scale plan). Turning this off removes the permission from every organization-managed role that holds it.
         /// </summary>
         /// <value>Whether organizations can put this permission into roles of their own (organization-managed roles, Scale plan). Turning this off removes the permission from every organization-managed role that holds it.</value>
-        [DataMember(Name = "is_organization_role_assignable", EmitDefaultValue = true)]
-        public bool IsOrganizationRoleAssignable { get; set; }
+        [DataMember(Name = "is_organization_role_assignable", EmitDefaultValue = false)]
+        public bool? IsOrganizationRoleAssignable { get; set; }
 
         /// <summary>
         /// Returns the string presentation of the object
