@@ -67,7 +67,6 @@ namespace Kinde.Api.Client
         public KindeClient(IApplicationConfiguration identityProviderConfiguration, HttpClient httpClient) : base(httpClient, identityProviderConfiguration.Domain)
         {
             IdentityProviderConfiguration = identityProviderConfiguration;
-            CodeStore = new AuthorizationCodeStore<string, string>();
             
             // Initialize the accounts client and Auth helper
             InitializeAuthComponents();

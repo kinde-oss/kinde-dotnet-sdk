@@ -64,7 +64,7 @@ namespace Kinde.Api.Auth
                     {
                         foreach (var entitlement in response.Entitlements)
                         {
-                            entitlements.Add(ConvertEntitlementToMap(entitlement));
+                            entitlements.Add(ConvertEntitlementToMap(entitlement, response.OrgCode));
                         }
                     }
 
@@ -103,7 +103,7 @@ namespace Kinde.Api.Auth
                 var response = await accountsClient.GetEntitlementAsync(key);
                 if (response?.Entitlement != null)
                 {
-                    var entitlement = ConvertEntitlementToMap(response.Entitlement);
+                    var entitlement = ConvertEntitlementToMap(response.Entitlement, response.OrgCode);
                     _logger?.LogDebug("Retrieved entitlement '{Key}'", key);
                     return entitlement;
                 }
@@ -120,52 +120,14 @@ namespace Kinde.Api.Auth
 
         /// <summary>
         /// Check if the user has a specific entitlement.
+        /// The user has it when the Accounts API returns an entitlement for the key.
         /// </summary>
         /// <param name="entitlementKey">The entitlement key to check</param>
-        /// <returns>True if the user has the entitlement, false otherwise</returns>
+        /// <returns>True if the entitlement exists for the user, false otherwise (including when the lookup fails)</returns>
         public async Task<bool> HasEntitlementAsync(string entitlementKey)
         {
             var entitlement = await GetEntitlementAsync(entitlementKey);
-            if (entitlement == null)
-            {
-                return false;
-            }
-
-            // Determine active/enabled state from 'status' or fallback to 'value' and 'type'
-            if (entitlement.TryGetValue("status", out var status))
-            {
-                if (status is bool boolStatus)
-                {
-                    return boolStatus;
-                }
-                var statusString = status?.ToString()?.Trim();
-                return statusString?.Equals("active", StringComparison.OrdinalIgnoreCase) == true ||
-                       statusString?.Equals("enabled", StringComparison.OrdinalIgnoreCase) == true ||
-                       statusString?.Equals("true", StringComparison.OrdinalIgnoreCase) == true ||
-                       statusString?.Equals("1") == true ||
-                       statusString?.Equals("yes", StringComparison.OrdinalIgnoreCase) == true ||
-                       statusString?.Equals("on", StringComparison.OrdinalIgnoreCase) == true;
-            }
-
-            if (entitlement.TryGetValue("value", out var value) && entitlement.TryGetValue("type", out var type))
-            {
-                var valueString = value?.ToString()?.Trim();
-                var typeString = type?.ToString()?.Trim();
-                
-                if (typeString?.Equals("boolean", StringComparison.OrdinalIgnoreCase) == true)
-                {
-                    return valueString?.Equals("true", StringComparison.OrdinalIgnoreCase) == true ||
-                           valueString?.Equals("1") == true ||
-                           valueString?.Equals("yes", StringComparison.OrdinalIgnoreCase) == true ||
-                           valueString?.Equals("on", StringComparison.OrdinalIgnoreCase) == true;
-                }
-                
-                // Heuristic: treat active-like string values as enabled when type is not boolean
-                return valueString?.Equals("active", StringComparison.OrdinalIgnoreCase) == true ||
-                       valueString?.Equals("enabled", StringComparison.OrdinalIgnoreCase) == true;
-            }
-
-            return false;
+            return entitlement != null;
         }
 
         /// <summary>
@@ -208,49 +170,37 @@ namespace Kinde.Api.Auth
         }
 
         /// <summary>
-        /// Convert EntitlementResponse to a Dictionary for consistent API.
+        /// Convert an entitlement from the Accounts API to a Dictionary for consistent API.
         /// </summary>
-        /// <param name="entitlement">The entitlement response to convert</param>
-        /// <returns>Dictionary representation of the entitlement</returns>
-        private Dictionary<string, object> ConvertEntitlementToMap(dynamic entitlement)
+        private static Dictionary<string, object> ConvertEntitlementToMap(Kinde.Accounts.Model.Entities.Entitlement entitlement, string orgCode)
+        {
+            return BuildEntitlementMap(entitlement.Id, entitlement.FeatureKey, entitlement.FeatureName, entitlement.PriceName,
+                entitlement.EntitlementLimitMax, entitlement.EntitlementLimitMin, entitlement.FixedCharge, entitlement.UnitAmount, orgCode);
+        }
+
+        /// <summary>
+        /// Convert a single-entitlement lookup from the Accounts API to a Dictionary for consistent API.
+        /// </summary>
+        private static Dictionary<string, object> ConvertEntitlementToMap(Kinde.Accounts.Model.Entities.EntitlementDetail entitlement, string orgCode)
+        {
+            return BuildEntitlementMap(entitlement.Id, entitlement.FeatureKey, entitlement.FeatureName, entitlement.PriceName,
+                entitlement.EntitlementLimitMax, entitlement.EntitlementLimitMin, entitlement.FixedCharge, entitlement.UnitAmount, orgCode);
+        }
+
+        private static Dictionary<string, object> BuildEntitlementMap(string id, string featureKey, string featureName, string priceName,
+            int? limitMax, int? limitMin, int? fixedCharge, int? unitAmount, string orgCode)
         {
             var result = new Dictionary<string, object>();
 
-            if (entitlement != null)
-            {
-                // Extract properties from the entitlement object
-                if (entitlement.FeatureKey != null)
-                    result["key"] = entitlement.FeatureKey;
-                if (entitlement.FeatureName != null)
-                    result["name"] = entitlement.FeatureName;
-                if (entitlement.Description != null)
-                    result["description"] = entitlement.Description;
-                if (entitlement.Type != null)
-                    result["type"] = entitlement.Type;
-                if (entitlement.Value != null)
-                    result["value"] = entitlement.Value;
-                if (entitlement.OrgCode != null)
-                    result["orgCode"] = entitlement.OrgCode;
-                if (entitlement.Plans != null)
-                    result["plans"] = entitlement.Plans;
-                if (entitlement.EntitlementLimitMax != null)
-                    result["limitMax"] = entitlement.EntitlementLimitMax;
-                if (entitlement.EntitlementLimitUsed != null)
-                    result["limitUsed"] = entitlement.EntitlementLimitUsed;
-
-                // Derive a boolean status for easy checks when type is boolean
-                if (entitlement.Type != null && entitlement.Type.ToString().Equals("boolean", StringComparison.OrdinalIgnoreCase))
-                {
-                    var value = entitlement.Value?.ToString();
-                    var enabled = value != null && (
-                        value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-                        value.Equals("1") ||
-                        value.Equals("yes", StringComparison.OrdinalIgnoreCase) ||
-                        value.Equals("on", StringComparison.OrdinalIgnoreCase)
-                    );
-                    result["status"] = enabled;
-                }
-            }
+            if (id != null) result["id"] = id;
+            if (featureKey != null) result["key"] = featureKey;
+            if (featureName != null) result["name"] = featureName;
+            if (priceName != null) result["priceName"] = priceName;
+            if (limitMax != null) result["limitMax"] = limitMax.Value;
+            if (limitMin != null) result["limitMin"] = limitMin.Value;
+            if (fixedCharge != null) result["fixedCharge"] = fixedCharge.Value;
+            if (unitAmount != null) result["unitAmount"] = unitAmount.Value;
+            if (orgCode != null) result["orgCode"] = orgCode;
 
             return result;
         }

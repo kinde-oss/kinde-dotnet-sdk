@@ -69,7 +69,7 @@ namespace Kinde.Api.Auth
                         if (client != null)
                         {
                             var permission = client.GetPermission(permissionKey);
-                            var hasPermission = permission != null;
+                            var hasPermission = permission?.Granted == true;
                             _logger?.LogDebug("Permission '{PermissionKey}' token check result: {HasPermission}", permissionKey, hasPermission);
                             return hasPermission;
                         }
@@ -88,7 +88,7 @@ namespace Kinde.Api.Auth
                     if (client != null)
                     {
                         var permission = client.GetPermission(permissionKey);
-                        var tokenHasPermission = permission != null;
+                        var tokenHasPermission = permission?.Granted == true;
                         _logger?.LogDebug("Permission '{PermissionKey}' token check result: {HasPermission}", permissionKey, tokenHasPermission);
                         return tokenHasPermission;
                     }

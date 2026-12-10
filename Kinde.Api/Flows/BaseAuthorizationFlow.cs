@@ -53,7 +53,7 @@ namespace Kinde.Api.Flows
 
             if (register)
             {
-                parameters.Add("start_page", "registration");
+                parameters.Add("prompt", "create");
 
                 if (!string.IsNullOrEmpty(Configuration.PlanInterest))
                 {
@@ -64,6 +64,14 @@ namespace Kinde.Api.Flows
                 {
                     parameters.Add("pricing_table_key", Configuration.PricingTableKey);
                 }
+            }
+
+            // Read from the base class so custom IAuthorizationConfiguration implementations keep compiling.
+            var invitationCode = (Configuration as BaseAuthorizationConfiguration)?.InvitationCode?.Trim();
+            if (!string.IsNullOrEmpty(invitationCode))
+            {
+                parameters.Add("invitation_code", invitationCode);
+                parameters.Add("is_invitation", "true");
             }
 
             if (RequiresRedirection)
@@ -90,6 +98,7 @@ namespace Kinde.Api.Flows
                     // Valid redirect response - proceed with setting up for user action
                     await UserActionsResolver.SetLoginUrl(url, ((IRedirectAuthorizationConfiguration)Configuration).State);
                     HttpClient = httpClient;
+                    KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
                     KindeClient.CodeStore.ItemAdded += CodeStore_ItemAdded;
                     AuthorizationState = AuthorizationStates.UserActionsNeeded;
                     return AuthorizationState;
@@ -98,6 +107,15 @@ namespace Kinde.Api.Flows
                 {
                     // Invalid response - authorization failed
                     AuthorizationState = AuthorizationStates.NonAuthorized;
+                    if (response.IsSuccessStatusCode)
+                    {
+                        // A success status here means something followed the redirect before we could read it.
+                        throw new KindeAuthenticationException(
+                            $"Authorization failed: expected a redirect from Kinde but received {(int)response.StatusCode} {response.StatusCode}. " +
+                            "This usually means the HttpClient follows redirects automatically. " +
+                            "Use KindeHttpClient, or an HttpClient whose handler has AllowAutoRedirect = false.",
+                            response.StatusCode);
+                    }
                     return AuthorizationState;
                 }
             }
@@ -114,6 +132,9 @@ namespace Kinde.Api.Flows
             if (Configuration is IRedirectAuthorizationConfiguration)
             {
                 if (e.Key != ((IRedirectAuthorizationConfiguration)Configuration).State) return;
+
+                // The code store is shared by every client, so stop listening once this sign-in has its code.
+                KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
                 OnCodeReceived(HttpClient, e.Key, e.Value);
             }
         }
@@ -148,6 +169,7 @@ namespace Kinde.Api.Flows
         {
             AuthorizationState = AuthorizationStates.NonAuthorized;
             Token = null;
+            KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
             if (httpClient is KindeHttpClient)
             {
                 ((KindeHttpClient)httpClient).Token = null;
