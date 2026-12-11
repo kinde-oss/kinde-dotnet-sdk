@@ -174,6 +174,129 @@ namespace Kinde.Api.Test
             Assert.Equal(AuthorizationStates.Authorized, client.AuthorizationState);
         }
 
+        private static HttpResponseMessage RedirectToLogin()
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.Redirect);
+            response.Headers.Location = new Uri("https://test.domain.com/login");
+            return response;
+        }
+
+        [Fact]
+        public async Task Authorize_TimeoutIsZero_SignInEndsUpExpiredNotPending()
+        {
+            var originalTimeout = KindeClient.PendingSignInTimeout;
+            KindeClient.PendingSignInTimeout = TimeSpan.Zero;
+            try
+            {
+                var client = new KindeClient(new MockIdentityProviderConfiguration(), SignInHttpClient());
+                var signIn = NewSignIn();
+                try
+                {
+                    await client.Authorize(signIn);
+                }
+                catch (KindeAuthenticationException)
+                {
+                    // Expected when the timeout wins the race with Authorize returning.
+                }
+
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (client.AuthorizationState == AuthorizationStates.UserActionsNeeded && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(20);
+                }
+
+                Assert.Equal(AuthorizationStates.NonAuthorized, client.AuthorizationState);
+                KindeClient.OnCodeReceived("code", signIn.State);
+                Assert.Null(client.Token);
+            }
+            finally
+            {
+                KindeClient.PendingSignInTimeout = originalTimeout;
+            }
+        }
+
+        [Fact]
+        public async Task OnCodeReceived_TimeoutPassesDuringFailedExchange_SignInExpires()
+        {
+            var originalTimeout = KindeClient.PendingSignInTimeout;
+            KindeClient.PendingSignInTimeout = TimeSpan.FromMilliseconds(200);
+            try
+            {
+                var tokenRequests = 0;
+                var httpClient = new HttpClient(new RoutingHttpMessageHandler(request =>
+                {
+                    if (request.Method != HttpMethod.Post) return RedirectToLogin();
+
+                    tokenRequests++;
+                    // Hold the exchange open until the timeout has passed, then fail it.
+                    Thread.Sleep(600);
+                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("try later") };
+                }));
+                var client = new KindeClient(new MockIdentityProviderConfiguration(), httpClient);
+                var signIn = NewSignIn();
+                await client.Authorize(signIn);
+
+                Assert.ThrowsAny<Exception>(() => KindeClient.OnCodeReceived("code", signIn.State));
+
+                Assert.Equal(AuthorizationStates.NonAuthorized, client.AuthorizationState);
+                KindeClient.OnCodeReceived("code", signIn.State);
+                Assert.Equal(1, tokenRequests);
+            }
+            finally
+            {
+                KindeClient.PendingSignInTimeout = originalTimeout;
+            }
+        }
+
+        [Fact]
+        public async Task Authorize_ClientDisposedWhileRequestInFlight_DoesNotStartListening()
+        {
+            KindeClient client = null;
+            var tokenRequests = 0;
+            var httpClient = new HttpClient(new RoutingHttpMessageHandler(request =>
+            {
+                if (request.Method == HttpMethod.Post)
+                {
+                    tokenRequests++;
+                    return RoutingHttpMessageHandler.Json("{\"access_token\":\"token\",\"expires_in\":3600}");
+                }
+
+                client.Dispose();
+                return RedirectToLogin();
+            }));
+            client = new KindeClient(new MockIdentityProviderConfiguration(), httpClient);
+            var signIn = NewSignIn();
+
+            await Assert.ThrowsAsync<KindeAuthenticationException>(() => client.Authorize(signIn));
+            KindeClient.OnCodeReceived("code", signIn.State);
+
+            Assert.Equal(0, tokenRequests);
+            Assert.Equal(AuthorizationStates.NonAuthorized, client.AuthorizationState);
+            Assert.Null(client.Token);
+        }
+
+        [Fact]
+        public async Task OnCodeReceived_ClientDisposedDuringExchange_DoesNotSignIn()
+        {
+            KindeClient client = null;
+            var httpClient = new HttpClient(new RoutingHttpMessageHandler(request =>
+            {
+                if (request.Method != HttpMethod.Post) return RedirectToLogin();
+
+                client.Dispose();
+                return RoutingHttpMessageHandler.Json("{\"access_token\":\"token\",\"expires_in\":3600}");
+            }));
+            client = new KindeClient(new MockIdentityProviderConfiguration(), httpClient);
+            var signIn = NewSignIn();
+            await client.Authorize(signIn);
+
+            KindeClient.OnCodeReceived("code", signIn.State);
+
+            Assert.Null(client.Token);
+            Assert.NotEqual(AuthorizationStates.Authorized, client.AuthorizationState);
+            Assert.Null(httpClient.DefaultRequestHeaders.Authorization);
+        }
+
         [Fact]
         public async Task Authorize_HttpClientFollowedRedirect_ErrorPointsToKindeHttpClient()
         {
