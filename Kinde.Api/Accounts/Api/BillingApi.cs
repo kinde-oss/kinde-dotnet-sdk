@@ -272,7 +272,10 @@ namespace Kinde.Accounts.Api
                 var kiotaClient = await CreateKiotaClientWithTokenAsync(cancellationToken).ConfigureAwait(false);
 
                 // Call Kiota client
-                var kiotaResponse = await kiotaClient.Account_api.V1.Entitlement.GetAsync(
+                // The published spec declares `key` as a path parameter but leaves it out of the path,
+                // so the generated client has nowhere to put it. The endpoint is /entitlement/{key}.
+                var entitlementUrl = $"{ResolveBaseUrl()}/account_api/v1/entitlement/{Uri.EscapeDataString(key)}";
+                var kiotaResponse = await kiotaClient.Account_api.V1.Entitlement.WithUrl(entitlementUrl).GetAsync(
                     cancellationToken: cancellationToken).ConfigureAwait(false);
 
                 // Map Kiota response to the expected model

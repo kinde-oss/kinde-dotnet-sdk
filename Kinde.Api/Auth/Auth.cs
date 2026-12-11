@@ -63,18 +63,19 @@ namespace Kinde.Api.Auth
             // Create a logger factory for the accounts client
             var loggerFactory = LoggerFactory.Create(builder => builder.AddConsole().SetMinimumLevel(LogLevel.Warning));
             
-            // Create a bearer token provider that uses the current access token
-            var bearerTokenContainer = new Kinde.Accounts.Client.TokenContainer<Kinde.Accounts.Client.BearerToken>(new[] 
-            {
-                new Kinde.Accounts.Client.BearerToken(_client.Token?.AccessToken ?? throw new InvalidOperationException("No access token available for API calls"))
-            });
-            var bearerTokenProvider = new Kinde.Accounts.Client.RateLimitProvider<Kinde.Accounts.Client.BearerToken>(bearerTokenContainer);
-            
+            // The access token is read on each call, not here: nobody is signed in yet when the
+            // KindeClient is constructed, and the token changes when it is refreshed.
+            var bearerTokenProvider = new CurrentAccessTokenProvider(() => _client.Token?.AccessToken);
+            var jsonOptions = new Kinde.Accounts.Client.JsonSerializerOptionsProvider(new System.Text.Json.JsonSerializerOptions());
+
+            // The Accounts API lives on the Kinde domain. Use it unless the HttpClient names its own base address.
+            var baseUrl = httpClient.BaseAddress == null ? _client.IdentityProviderConfiguration?.Domain?.TrimEnd('/') : null;
+
             // Create the individual API clients with bearer token provider
-            var billingApi = new BillingApi(loggerFactory.CreateLogger<BillingApi>(), httpClient, null, new BillingApiEvents(), bearerTokenProvider);
-            var permissionsApi = new PermissionsApi(loggerFactory.CreateLogger<PermissionsApi>(), httpClient, null, new PermissionsApiEvents(), bearerTokenProvider);
-            var rolesApi = new RolesApi(loggerFactory.CreateLogger<RolesApi>(), httpClient, null, new RolesApiEvents(), bearerTokenProvider);
-            var featureFlagsApi = new FeatureFlagsApi(loggerFactory.CreateLogger<FeatureFlagsApi>(), httpClient, null, new FeatureFlagsApiEvents(), bearerTokenProvider);
+            var billingApi = new BillingApi(loggerFactory.CreateLogger<BillingApi>(), httpClient, jsonOptions, new BillingApiEvents(), bearerTokenProvider) { BaseUrlOverride = baseUrl };
+            var permissionsApi = new PermissionsApi(loggerFactory.CreateLogger<PermissionsApi>(), httpClient, jsonOptions, new PermissionsApiEvents(), bearerTokenProvider) { BaseUrlOverride = baseUrl };
+            var rolesApi = new RolesApi(loggerFactory.CreateLogger<RolesApi>(), httpClient, jsonOptions, new RolesApiEvents(), bearerTokenProvider) { BaseUrlOverride = baseUrl };
+            var featureFlagsApi = new FeatureFlagsApi(loggerFactory.CreateLogger<FeatureFlagsApi>(), httpClient, jsonOptions, new FeatureFlagsApiEvents(), bearerTokenProvider) { BaseUrlOverride = baseUrl };
             
             // Create the accounts client with the individual API clients
             return new KindeAccountsClient(loggerFactory, billingApi, permissionsApi, rolesApi, featureFlagsApi);

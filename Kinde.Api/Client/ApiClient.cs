@@ -321,10 +321,18 @@ namespace Kinde.Api.Client
         /// </summary>
         public void Dispose()
         {
+            OnDispose();
             if (_disposeClient)
             {
                 _httpClient.Dispose();
             }
+        }
+
+        /// <summary>
+        /// Lets derived clients release their own resources when the client is disposed.
+        /// </summary>
+        protected virtual void OnDispose()
+        {
         }
 
         /// Prepares multipart/form-data content

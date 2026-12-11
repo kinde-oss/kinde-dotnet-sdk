@@ -39,6 +39,33 @@ namespace Kinde.Accounts.Api
         protected abstract TokenProvider<BearerToken> KiotaBearerTokenProvider { get; }
 
         /// <summary>
+        /// Base URL for requests. When not set, the HttpClient's BaseAddress is used.
+        /// </summary>
+        public string? BaseUrlOverride { get; set; }
+
+        /// <summary>
+        /// The base URL requests are sent to, without a trailing slash, or null when none is configured.
+        /// </summary>
+        protected string? ResolveBaseUrl()
+        {
+            if (!string.IsNullOrEmpty(BaseUrlOverride))
+            {
+                return BaseUrlOverride!.TrimEnd('/');
+            }
+
+            return KiotaHttpClient.BaseAddress?.ToString().TrimEnd('/');
+        }
+
+        private void ApplyBaseUrl(HttpClientRequestAdapter adapter)
+        {
+            var baseUrl = ResolveBaseUrl();
+            if (baseUrl != null)
+            {
+                adapter.BaseUrl = baseUrl;
+            }
+        }
+
+        /// <summary>
         /// Gets or creates the Kiota Accounts client.
         /// </summary>
         protected KiotaAccountsClient KiotaClient
@@ -69,11 +96,7 @@ namespace Kinde.Accounts.Api
             
             var adapter = new HttpClientRequestAdapter(authProvider, httpClient: KiotaHttpClient);
             
-            // Set base URL from HttpClient
-            if (KiotaHttpClient.BaseAddress != null)
-            {
-                adapter.BaseUrl = KiotaHttpClient.BaseAddress.ToString().TrimEnd('/');
-            }
+            ApplyBaseUrl(adapter);
             
             return new KiotaAccountsClient(adapter);
         }
@@ -90,10 +113,7 @@ namespace Kinde.Accounts.Api
             
             var adapter = new HttpClientRequestAdapter(authProvider, httpClient: KiotaHttpClient);
             
-            if (KiotaHttpClient.BaseAddress != null)
-            {
-                adapter.BaseUrl = KiotaHttpClient.BaseAddress.ToString().TrimEnd('/');
-            }
+            ApplyBaseUrl(adapter);
             
             return new KiotaAccountsClient(adapter);
         }

@@ -10,8 +10,14 @@ using System.Web;
 
 namespace Kinde.Api.Flows
 {
-    public abstract class BaseAuthorizationFlow<TConfig> : IAuthorizationFlow where TConfig : IAuthorizationConfiguration
+    public abstract class BaseAuthorizationFlow<TConfig> : IAuthorizationFlow, IDisposable where TConfig : IAuthorizationConfiguration
     {
+        private readonly object _listeningLock = new object();
+        private Timer? _pendingSignInTimer;
+        private int _codeExchangeInProgress;
+        private bool _expiryDue;
+        private bool _disposed;
+
         protected HttpClient HttpClient { get; set; }
         protected CancellationTokenSource CancellationTokenSource { get; set; } = new CancellationTokenSource();
         public AuthorizationStates AuthorizationState { get; set; }
@@ -53,7 +59,7 @@ namespace Kinde.Api.Flows
 
             if (register)
             {
-                parameters.Add("start_page", "registration");
+                parameters.Add("prompt", "create");
 
                 if (!string.IsNullOrEmpty(Configuration.PlanInterest))
                 {
@@ -64,6 +70,14 @@ namespace Kinde.Api.Flows
                 {
                     parameters.Add("pricing_table_key", Configuration.PricingTableKey);
                 }
+            }
+
+            // Read from the base class so custom IAuthorizationConfiguration implementations keep compiling.
+            var invitationCode = (Configuration as BaseAuthorizationConfiguration)?.InvitationCode?.Trim();
+            if (!string.IsNullOrEmpty(invitationCode))
+            {
+                parameters.Add("invitation_code", invitationCode);
+                parameters.Add("is_invitation", "true");
             }
 
             if (RequiresRedirection)
@@ -90,14 +104,23 @@ namespace Kinde.Api.Flows
                     // Valid redirect response - proceed with setting up for user action
                     await UserActionsResolver.SetLoginUrl(url, ((IRedirectAuthorizationConfiguration)Configuration).State);
                     HttpClient = httpClient;
-                    KindeClient.CodeStore.ItemAdded += CodeStore_ItemAdded;
-                    AuthorizationState = AuthorizationStates.UserActionsNeeded;
+                    // Returns NonAuthorized if the flow was disposed while the request was in flight.
+                    StartListeningForCode();
                     return AuthorizationState;
                 }
                 else
                 {
                     // Invalid response - authorization failed
                     AuthorizationState = AuthorizationStates.NonAuthorized;
+                    if (response.IsSuccessStatusCode)
+                    {
+                        // A success status here means something followed the redirect before we could read it.
+                        throw new KindeAuthenticationException(
+                            $"Authorization failed: expected a redirect from Kinde but received {(int)response.StatusCode} {response.StatusCode}. " +
+                            "This usually means the HttpClient follows redirects automatically. " +
+                            "Use KindeHttpClient, or an HttpClient whose handler has AllowAutoRedirect = false.",
+                            response.StatusCode);
+                    }
                     return AuthorizationState;
                 }
             }
@@ -114,8 +137,102 @@ namespace Kinde.Api.Flows
             if (Configuration is IRedirectAuthorizationConfiguration)
             {
                 if (e.Key != ((IRedirectAuthorizationConfiguration)Configuration).State) return;
-                OnCodeReceived(HttpClient, e.Key, e.Value);
+
+                if (_disposed) return;
+
+                // Ignore a duplicate callback while this sign-in is already exchanging its code.
+                if (Interlocked.CompareExchange(ref _codeExchangeInProgress, 1, 0) != 0) return;
+
+                try
+                {
+                    OnCodeReceived(HttpClient, e.Key, e.Value);
+
+                    // The code store is shared by every client, so stop listening once this sign-in has its token.
+                    // A failed exchange throws before this line, which keeps the sign-in listening so it can be retried.
+                    StopListeningForCode();
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _codeExchangeInProgress, 0);
+
+                    // The timeout passed while the exchange was running. If the exchange failed, end the sign-in now.
+                    if (_expiryDue) ExpirePendingSignIn();
+                }
             }
+        }
+
+        /// <summary>
+        /// Marks the sign-in as waiting for the user and starts listening for its code. Stops again after
+        /// <see cref="KindeClient.PendingSignInTimeout"/> if the user never comes back.
+        /// </summary>
+        private void StartListeningForCode()
+        {
+            lock (_listeningLock)
+            {
+                if (_disposed)
+                {
+                    AuthorizationState = AuthorizationStates.NonAuthorized;
+                    return;
+                }
+
+                // Set the waiting state before the timer starts, so an immediate timeout cannot be overwritten.
+                AuthorizationState = AuthorizationStates.UserActionsNeeded;
+                _expiryDue = false;
+
+                KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
+                KindeClient.CodeStore.ItemAdded += CodeStore_ItemAdded;
+
+                _pendingSignInTimer?.Dispose();
+                _pendingSignInTimer = new Timer(_ => ExpirePendingSignIn(), null, KindeClient.PendingSignInTimeout, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        private void StopListeningForCode()
+        {
+            lock (_listeningLock)
+            {
+                KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
+                _pendingSignInTimer?.Dispose();
+                _pendingSignInTimer = null;
+                _expiryDue = false;
+            }
+        }
+
+        // Internal so tests can trigger the timeout at an exact moment instead of waiting on the timer.
+        internal void ExpirePendingSignIn()
+        {
+            lock (_listeningLock)
+            {
+                // A code arrived just as the timeout passed. Let that exchange finish; it expires the sign-in if it fails.
+                if (Volatile.Read(ref _codeExchangeInProgress) != 0)
+                {
+                    _expiryDue = true;
+                    return;
+                }
+
+                // Nothing to expire: the sign-in already finished, or was stopped.
+                if (_pendingSignInTimer == null) return;
+
+                StopListeningForCode();
+                if (AuthorizationState == AuthorizationStates.UserActionsNeeded)
+                {
+                    AuthorizationState = AuthorizationStates.NonAuthorized;
+                }
+            }
+        }
+
+        /// <summary>
+        /// Stops listening for a sign-in code and stops the background token renewal.
+        /// A disposed flow never starts listening again and never completes a sign-in.
+        /// </summary>
+        public void Dispose()
+        {
+            lock (_listeningLock)
+            {
+                _disposed = true;
+                StopListeningForCode();
+            }
+            CancellationTokenSource.Cancel();
         }
 
         public abstract void OnCodeReceived(HttpClient httpClient, string key, string value);
@@ -148,6 +265,7 @@ namespace Kinde.Api.Flows
         {
             AuthorizationState = AuthorizationStates.NonAuthorized;
             Token = null;
+            StopListeningForCode();
             if (httpClient is KindeHttpClient)
             {
                 ((KindeHttpClient)httpClient).Token = null;
@@ -191,6 +309,12 @@ namespace Kinde.Api.Flows
         protected void SendCode(HttpClient client, Dictionary<string, string> parameters)
         {
             ExecuteSync(FetchToken(client, parameters));
+            if (_disposed)
+            {
+                // The client was disposed while the exchange was running, so do not sign it in.
+                Token = null;
+                return;
+            }
             if (Token != null)
             {
                 AuthorizationState = AuthorizationStates.Authorized;
