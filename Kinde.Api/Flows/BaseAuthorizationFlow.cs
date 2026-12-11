@@ -198,7 +198,8 @@ namespace Kinde.Api.Flows
             }
         }
 
-        private void ExpirePendingSignIn()
+        // Internal so tests can trigger the timeout at an exact moment instead of waiting on the timer.
+        internal void ExpirePendingSignIn()
         {
             lock (_listeningLock)
             {

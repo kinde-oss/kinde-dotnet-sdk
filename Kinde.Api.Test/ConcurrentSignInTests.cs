@@ -215,37 +215,38 @@ namespace Kinde.Api.Test
             }
         }
 
+        private class ExposedFlowKindeClient : KindeClient
+        {
+            public ExposedFlowKindeClient(HttpClient httpClient) : base(new MockIdentityProviderConfiguration(), httpClient)
+            {
+            }
+
+            public BaseAuthorizationFlow<AuthorizationCodeConfiguration> Flow => (BaseAuthorizationFlow<AuthorizationCodeConfiguration>)AuthorizationFlow;
+        }
+
         [Fact]
         public async Task OnCodeReceived_TimeoutPassesDuringFailedExchange_SignInExpires()
         {
-            var originalTimeout = KindeClient.PendingSignInTimeout;
-            KindeClient.PendingSignInTimeout = TimeSpan.FromMilliseconds(200);
-            try
+            ExposedFlowKindeClient client = null;
+            var tokenRequests = 0;
+            var httpClient = new HttpClient(new RoutingHttpMessageHandler(request =>
             {
-                var tokenRequests = 0;
-                var httpClient = new HttpClient(new RoutingHttpMessageHandler(request =>
-                {
-                    if (request.Method != HttpMethod.Post) return RedirectToLogin();
+                if (request.Method != HttpMethod.Post) return RedirectToLogin();
 
-                    tokenRequests++;
-                    // Hold the exchange open until the timeout has passed, then fail it.
-                    Thread.Sleep(600);
-                    return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("try later") };
-                }));
-                var client = new KindeClient(new MockIdentityProviderConfiguration(), httpClient);
-                var signIn = NewSignIn();
-                await client.Authorize(signIn);
+                tokenRequests++;
+                // The timeout passes while the exchange is running, and then the exchange fails.
+                client.Flow.ExpirePendingSignIn();
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("try later") };
+            }));
+            client = new ExposedFlowKindeClient(httpClient);
+            var signIn = NewSignIn();
+            await client.Authorize(signIn);
 
-                Assert.ThrowsAny<Exception>(() => KindeClient.OnCodeReceived("code", signIn.State));
+            Assert.ThrowsAny<Exception>(() => KindeClient.OnCodeReceived("code", signIn.State));
 
-                Assert.Equal(AuthorizationStates.NonAuthorized, client.AuthorizationState);
-                KindeClient.OnCodeReceived("code", signIn.State);
-                Assert.Equal(1, tokenRequests);
-            }
-            finally
-            {
-                KindeClient.PendingSignInTimeout = originalTimeout;
-            }
+            Assert.Equal(AuthorizationStates.NonAuthorized, client.AuthorizationState);
+            KindeClient.OnCodeReceived("code", signIn.State);
+            Assert.Equal(1, tokenRequests);
         }
 
         [Fact]

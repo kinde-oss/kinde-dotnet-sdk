@@ -12,6 +12,7 @@ using Kinde.Accounts.Model;
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("Kinde.Accounts.Test")]
+[assembly: InternalsVisibleTo("Kinde.Api.Test")]
 
 namespace Kinde.Accounts.Client
 {
