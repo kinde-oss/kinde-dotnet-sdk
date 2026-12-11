@@ -10,8 +10,12 @@ using System.Web;
 
 namespace Kinde.Api.Flows
 {
-    public abstract class BaseAuthorizationFlow<TConfig> : IAuthorizationFlow where TConfig : IAuthorizationConfiguration
+    public abstract class BaseAuthorizationFlow<TConfig> : IAuthorizationFlow, IDisposable where TConfig : IAuthorizationConfiguration
     {
+        private readonly object _listeningLock = new object();
+        private Timer? _pendingSignInTimer;
+        private int _codeExchangeInProgress;
+
         protected HttpClient HttpClient { get; set; }
         protected CancellationTokenSource CancellationTokenSource { get; set; } = new CancellationTokenSource();
         public AuthorizationStates AuthorizationState { get; set; }
@@ -98,8 +102,7 @@ namespace Kinde.Api.Flows
                     // Valid redirect response - proceed with setting up for user action
                     await UserActionsResolver.SetLoginUrl(url, ((IRedirectAuthorizationConfiguration)Configuration).State);
                     HttpClient = httpClient;
-                    KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
-                    KindeClient.CodeStore.ItemAdded += CodeStore_ItemAdded;
+                    StartListeningForCode();
                     AuthorizationState = AuthorizationStates.UserActionsNeeded;
                     return AuthorizationState;
                 }
@@ -133,10 +136,69 @@ namespace Kinde.Api.Flows
             {
                 if (e.Key != ((IRedirectAuthorizationConfiguration)Configuration).State) return;
 
-                // The code store is shared by every client, so stop listening once this sign-in has its code.
-                KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
-                OnCodeReceived(HttpClient, e.Key, e.Value);
+                // Ignore a duplicate callback while this sign-in is already exchanging its code.
+                if (Interlocked.CompareExchange(ref _codeExchangeInProgress, 1, 0) != 0) return;
+
+                try
+                {
+                    OnCodeReceived(HttpClient, e.Key, e.Value);
+
+                    // The code store is shared by every client, so stop listening once this sign-in has its token.
+                    // A failed exchange throws before this line, which keeps the sign-in listening so it can be retried.
+                    StopListeningForCode();
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _codeExchangeInProgress, 0);
+                }
             }
+        }
+
+        /// <summary>
+        /// Starts listening for this sign-in's code, and stops again after
+        /// <see cref="KindeClient.PendingSignInTimeout"/> if the user never comes back.
+        /// </summary>
+        private void StartListeningForCode()
+        {
+            lock (_listeningLock)
+            {
+                KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
+                KindeClient.CodeStore.ItemAdded += CodeStore_ItemAdded;
+
+                _pendingSignInTimer?.Dispose();
+                _pendingSignInTimer = new Timer(_ => ExpirePendingSignIn(), null, KindeClient.PendingSignInTimeout, Timeout.InfiniteTimeSpan);
+            }
+        }
+
+        private void StopListeningForCode()
+        {
+            lock (_listeningLock)
+            {
+                KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
+                _pendingSignInTimer?.Dispose();
+                _pendingSignInTimer = null;
+            }
+        }
+
+        private void ExpirePendingSignIn()
+        {
+            // Leave a sign-in alone if its code arrived just as the timer fired.
+            if (Volatile.Read(ref _codeExchangeInProgress) != 0) return;
+
+            StopListeningForCode();
+            if (AuthorizationState == AuthorizationStates.UserActionsNeeded)
+            {
+                AuthorizationState = AuthorizationStates.NonAuthorized;
+            }
+        }
+
+        /// <summary>
+        /// Stops listening for a sign-in code and stops the background token renewal.
+        /// </summary>
+        public void Dispose()
+        {
+            StopListeningForCode();
+            CancellationTokenSource.Cancel();
         }
 
         public abstract void OnCodeReceived(HttpClient httpClient, string key, string value);
@@ -169,7 +231,7 @@ namespace Kinde.Api.Flows
         {
             AuthorizationState = AuthorizationStates.NonAuthorized;
             Token = null;
-            KindeClient.CodeStore.ItemAdded -= CodeStore_ItemAdded;
+            StopListeningForCode();
             if (httpClient is KindeHttpClient)
             {
                 ((KindeHttpClient)httpClient).Token = null;

@@ -60,6 +60,121 @@ namespace Kinde.Api.Test
         }
 
         [Fact]
+        public async Task OnCodeReceived_TokenExchangeFailsOnce_CanBeRetried()
+        {
+            var tokenRequests = 0;
+            var httpClient = new HttpClient(new RoutingHttpMessageHandler(request =>
+            {
+                if (request.Method == HttpMethod.Post)
+                {
+                    tokenRequests++;
+                    return tokenRequests == 1
+                        ? new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) { Content = new StringContent("try later") }
+                        : RoutingHttpMessageHandler.Json("{\"access_token\":\"token\",\"expires_in\":3600}");
+                }
+
+                var response = new HttpResponseMessage(HttpStatusCode.Redirect);
+                response.Headers.Location = new Uri("https://test.domain.com/login");
+                return response;
+            }));
+            var client = new KindeClient(new MockIdentityProviderConfiguration(), httpClient);
+            var signIn = NewSignIn();
+            await client.Authorize(signIn);
+
+            Assert.ThrowsAny<Exception>(() => KindeClient.OnCodeReceived("code", signIn.State));
+            Assert.Null(client.Token);
+
+            KindeClient.OnCodeReceived("code", signIn.State);
+
+            Assert.Equal(2, tokenRequests);
+            Assert.Equal(AuthorizationStates.Authorized, client.AuthorizationState);
+            Assert.NotNull(client.Token);
+        }
+
+        [Fact]
+        public async Task OnCodeReceived_AfterSignInCompleted_DoesNotExchangeAgain()
+        {
+            var tokenRequests = 0;
+            var httpClient = new HttpClient(new RoutingHttpMessageHandler(request =>
+            {
+                if (request.Method == HttpMethod.Post)
+                {
+                    tokenRequests++;
+                    return RoutingHttpMessageHandler.Json("{\"access_token\":\"token\",\"expires_in\":3600}");
+                }
+
+                var response = new HttpResponseMessage(HttpStatusCode.Redirect);
+                response.Headers.Location = new Uri("https://test.domain.com/login");
+                return response;
+            }));
+            var client = new KindeClient(new MockIdentityProviderConfiguration(), httpClient);
+            var signIn = NewSignIn();
+            await client.Authorize(signIn);
+
+            KindeClient.OnCodeReceived("code", signIn.State);
+            KindeClient.OnCodeReceived("code", signIn.State);
+
+            Assert.Equal(1, tokenRequests);
+        }
+
+        [Fact]
+        public async Task OnCodeReceived_SignInAbandonedPastTimeout_IsIgnored()
+        {
+            var originalTimeout = KindeClient.PendingSignInTimeout;
+            KindeClient.PendingSignInTimeout = TimeSpan.FromMilliseconds(50);
+            try
+            {
+                var client = new KindeClient(new MockIdentityProviderConfiguration(), SignInHttpClient());
+                var signIn = NewSignIn();
+                await client.Authorize(signIn);
+
+                var deadline = DateTime.UtcNow.AddSeconds(5);
+                while (client.AuthorizationState == AuthorizationStates.UserActionsNeeded && DateTime.UtcNow < deadline)
+                {
+                    await Task.Delay(20);
+                }
+
+                KindeClient.OnCodeReceived("late_code", signIn.State);
+
+                Assert.Equal(AuthorizationStates.NonAuthorized, client.AuthorizationState);
+                Assert.Null(client.Token);
+            }
+            finally
+            {
+                KindeClient.PendingSignInTimeout = originalTimeout;
+            }
+        }
+
+        [Fact]
+        public async Task OnCodeReceived_ClientDisposedMidSignIn_IsIgnored()
+        {
+            var client = new KindeClient(new MockIdentityProviderConfiguration(), SignInHttpClient());
+            var signIn = NewSignIn();
+            await client.Authorize(signIn);
+
+            client.Dispose();
+            KindeClient.OnCodeReceived("code", signIn.State);
+
+            Assert.Null(client.Token);
+        }
+
+        [Fact]
+        public async Task OnCodeReceived_SignInReplacedByNewOne_OldSignInIsIgnored()
+        {
+            var client = new KindeClient(new MockIdentityProviderConfiguration(), SignInHttpClient());
+            var abandonedSignIn = NewSignIn();
+            await client.Authorize(abandonedSignIn);
+            var currentSignIn = NewSignIn();
+            await client.Authorize(currentSignIn);
+
+            KindeClient.OnCodeReceived("old_code", abandonedSignIn.State);
+            Assert.Null(client.Token);
+
+            KindeClient.OnCodeReceived("new_code", currentSignIn.State);
+            Assert.Equal(AuthorizationStates.Authorized, client.AuthorizationState);
+        }
+
+        [Fact]
         public async Task Authorize_HttpClientFollowedRedirect_ErrorPointsToKindeHttpClient()
         {
             var client = new KindeClient(new MockIdentityProviderConfiguration(), SignInHttpClient(HttpStatusCode.OK));

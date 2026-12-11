@@ -18,6 +18,12 @@ namespace Kinde.Api.Client
 
         public static AuthorizationCodeStore<string, string> CodeStore = new AuthorizationCodeStore<string, string>();
 
+        /// <summary>
+        /// How long a started sign-in waits for the user to come back from Kinde before it is abandoned.
+        /// A callback that arrives after this is ignored, and the user has to start signing in again.
+        /// </summary>
+        public static TimeSpan PendingSignInTimeout { get; set; } = TimeSpan.FromHours(1);
+
         protected IAuthorizationFlow AuthorizationFlow { get; set; }
 
         /// <summary>
@@ -84,6 +90,14 @@ namespace Kinde.Api.Client
             Auth = new Kinde.Api.Auth.Auth(this, HttpClient, IdentityProviderConfiguration.ForceApi, loggerFactory.CreateLogger<Kinde.Api.Auth.Auth>());
         }
 
+        /// <summary>
+        /// Stops any sign-in that is still waiting for its code when the client is disposed.
+        /// </summary>
+        protected override void OnDispose()
+        {
+            (AuthorizationFlow as IDisposable)?.Dispose();
+        }
+
         #region Authorization flows
 
         protected override void AuthorizeRequest(HttpRequestMessage request, HttpClient httpClient)
@@ -103,6 +117,8 @@ namespace Kinde.Api.Client
                 throw new ArgumentNullException("Authorization flow configuration missing");
             }
 
+            // A new sign-in replaces any earlier one on this client, so stop the earlier one listening.
+            (AuthorizationFlow as IDisposable)?.Dispose();
             AuthorizationFlow = authorizationConfiguration.CreateAuthorizationFlow(IdentityProviderConfiguration);
 
             var state = await AuthorizationFlow.Authorize(HttpClient, register);
